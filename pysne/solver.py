@@ -1,32 +1,18 @@
 import numpy as np
 import time
 
-from pysne.clustering.modified_clustering_process import perform_iterative_clustering
+from pysne.clustering import get_clusterer, perform_iterative_clustering
 from pysne.optimizers import get_optimizer
+
 
 def run_optimizer_on_clusters(clusters, problem, params, optimizer="spo"):
     """
     Executes the specified local optimizer on each cluster
-    to find more precise root points.
+    to find more precise root or optimal points.
 
-    This function constructs local domain boundaries (hypercubes) for each cluster
-    based on its center and radius, then runs the chosen optimizer within those local domains.
-
-    Parameters
-    ----------
-    clusters : list
-        List of Cluster objects generated from the iterative clustering phase.
-    problem : BaseProblem
-        The problem instance providing equations, domain, and fitness evaluation.
-    params : dict
-        Dictionary containing all hyperparameters for the algorithm.
-    optimizer : str, BaseOptimizer, or callable, optional
-        The local optimizer to use (default: "spo").
-
-    Returns
-    -------
-    numpy.ndarray
-        Array containing the candidate root points found across clusters.
+    Uses per-dimension `cluster.bounds` when provided by the clusterer
+    (e.g., NBC or Hill-Valley), and otherwise constructs a symmetric hypercube
+    around `cluster.center` with `cluster.radius`.
     """
     opt_instance = get_optimizer(optimizer)
     candidates = []
@@ -34,21 +20,28 @@ def run_optimizer_on_clusters(clusters, problem, params, optimizer="spo"):
 
     is_diophantine = getattr(problem, 'problem_type', None) == 'Diophantine'
 
-    for i, cluster in enumerate(clusters):
-        effective_radius = max(cluster.radius, 0.5) if is_diophantine else cluster.radius
+    for cluster in clusters:
+        cluster_bounds = getattr(cluster, 'bounds', None)
 
-        cluster_domain = []
-        for dim in range(problem.n_var):
-            cluster_lo = max(domain[dim][0], cluster.center[dim] - effective_radius)
-            cluster_hi = min(domain[dim][1], cluster.center[dim] + effective_radius)
+        if cluster_bounds is not None and not is_diophantine:
+            cluster_domain = [
+                (max(domain[dim][0], cluster_bounds[dim][0]), min(domain[dim][1], cluster_bounds[dim][1]))
+                for dim in range(problem.n_var)
+            ]
+        else:
+            effective_radius = max(cluster.radius, 0.5) if is_diophantine else cluster.radius
+            cluster_domain = []
+            for dim in range(problem.n_var):
+                cluster_lo = max(domain[dim][0], cluster.center[dim] - effective_radius)
+                cluster_hi = min(domain[dim][1], cluster.center[dim] + effective_radius)
 
-            if is_diophantine and cluster_lo >= cluster_hi:
-                mid = (domain[dim][0] + domain[dim][1]) / 2.0
-                half = max(0.5, (domain[dim][1] - domain[dim][0]) / 2.0)
-                cluster_lo = max(domain[dim][0], mid - half)
-                cluster_hi = min(domain[dim][1], mid + half)
+                if is_diophantine and cluster_lo >= cluster_hi:
+                    mid = (domain[dim][0] + domain[dim][1]) / 2.0
+                    half = max(0.5, (domain[dim][1] - domain[dim][0]) / 2.0)
+                    cluster_lo = max(domain[dim][0], mid - half)
+                    cluster_hi = min(domain[dim][1], mid + half)
 
-            cluster_domain.append((cluster_lo, cluster_hi))
+                cluster_domain.append((cluster_lo, cluster_hi))
 
         if any(hi - lo < 1e-12 for lo, hi in cluster_domain):
             candidates.append(cluster.center.copy())
@@ -71,52 +64,54 @@ def run_spo_on_clusters(clusters, problem, params):
     return run_optimizer_on_clusters(clusters, problem, params, optimizer="spo")
 
 
-def solve_system(problem, params, optimizer="spo", verbose=False):
+def solve_system(problem, params, optimizer="spo", clustering="spiral", verbose=False):
     """
-    Solves a system of nonlinear equations using the integration of
-    a local optimizer (e.g. Spiral Optimization or Newton-type) and the Clustering method.
-    
-    This function executes an entire pipeline consisting of three phases:
-    1. Clustering Phase: Localizes potential root areas into clusters.
-    2. Optimization Phase: Runs local optimizer on each cluster.
-    3. Selection Phase: Filters and validates the unique final roots.
+    Solves an SNE, Multimodal, or Diophantine problem using a modular 3-phase pipeline:
+    1. Clustering Phase: Localizes potential optima/root regions (`clustering`).
+    2. Optimization Phase: Runs a local optimizer on each cluster (`optimizer`).
+    3. Selection Phase: Filters and validates unique final solutions.
 
     Parameters
     ----------
     problem : BaseProblem
-        The problem instance providing equations, domain, fitness evaluation,
-        and solution selection logic.
+        Problem instance providing domain, evaluate_fitness, and select_final_optimal.
     params : dict
-        Dictionary containing all hyperparameters for the algorithm
-        (epsilon, delta, gamma, m_cluster, k_cluster, spo_m, spo_k_max, r, theta).
+        Hyperparameters for clustering and local optimization.
     optimizer : str, BaseOptimizer, or callable, optional
-        The local optimizer to apply to each cluster (default: "spo").
-        Supported strings: "spo", "newton", "scipy_root", "hybr", "lm".
+        Local optimizer (default: "spo").
+        Supported strings: "spo", "newton", "scipy_root", "hybr", "lm",
+        "cmaes", "cma-es", "amalgam", "amalgam_univariate", "amu".
+    clustering : str, BaseClusterer, or callable, optional
+        Phase 1 clustering strategy (default: "spiral").
+        Supported strings: "spiral", "pysne", "nbc", "hill_valley", "hvc".
     verbose : bool, optional
-        If True, prints execution time and the number of clusters found (default: False).
+        If True, prints execution summary (default: False).
 
     Returns
     -------
     dict
-        Dictionary containing the execution results with the keys:
-        - 'roots': numpy.ndarray of the validated roots.
-        - 'optimals': numpy.ndarray alias for roots (general-purpose name).
-        - 'clusters': list of Cluster objects found in Phase 1.
-        - 'time_elapsed': float representing the computation time in seconds.
+        Dictionary with keys: 'roots', 'optimals', 'clusters', 'time_elapsed'.
     """
-    # Safe handling if verbose was passed as 3rd positional argument
+    # Backward-compatible handling if verbose was passed as 3rd or 4th positional argument
     if isinstance(optimizer, bool):
         verbose = optimizer
         optimizer = "spo"
+    elif isinstance(clustering, bool):
+        verbose = clustering
+        clustering = "spiral"
 
     start_time = time.time()
 
-    # PHASE 1: Iterative Clustering
-    clusters = perform_iterative_clustering(problem, params)
-    
+    # PHASE 1: Modular Clustering
+    clusterer = get_clusterer(clustering)
+    if hasattr(clusterer, 'cluster'):
+        clusters = clusterer.cluster(problem, params)
+    else:
+        clusters = clusterer(problem, params)
+
     # PHASE 2: Local Optimization on each cluster
     candidates = run_optimizer_on_clusters(clusters, problem, params, optimizer=optimizer)
-    
+
     # PHASE 3: Final Selection and Validation
     final_roots = problem.select_final_optimal(candidates)
 
@@ -131,7 +126,7 @@ def solve_system(problem, params, optimizer="spo", verbose=False):
         'roots': np.array(final_roots),
         'optimals': np.array(final_roots),
         'clusters': clusters,
-        'time_elapsed': elapsed_time
+        'time_elapsed': elapsed_time,
     }
 
 

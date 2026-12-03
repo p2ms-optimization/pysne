@@ -2,6 +2,8 @@ from .base import BaseOptimizer
 from .spo.engine import spiral_optimization
 from .spo.optimizer import SPOOptimizer
 from .scipy_root import ScipyRootOptimizer
+from .cmaes import CMAESOptimizer
+from .amalgam import AMaLGaMOptimizer
 
 OPTIMIZERS = {
     'spo': SPOOptimizer,
@@ -9,7 +11,13 @@ OPTIMIZERS = {
     'scipy_root': ScipyRootOptimizer,
     'hybr': lambda: ScipyRootOptimizer(method='hybr'),
     'lm': lambda: ScipyRootOptimizer(method='lm'),
+    'cmaes': CMAESOptimizer,
+    'cma-es': CMAESOptimizer,
+    'amalgam': lambda: AMaLGaMOptimizer(univariate=False),
+    'amalgam_univariate': lambda: AMaLGaMOptimizer(univariate=True),
+    'amu': lambda: AMaLGaMOptimizer(univariate=True),
 }
+
 
 def get_optimizer(optimizer_input):
     """
@@ -45,11 +53,14 @@ def get_optimizer(optimizer_input):
             "Must be a string, BaseOptimizer subclass/instance, or callable."
         )
 
+
 __all__ = [
     'BaseOptimizer',
     'SPOOptimizer',
     'ScipyRootOptimizer',
+    'CMAESOptimizer',
+    'AMaLGaMOptimizer',
     'spiral_optimization',
     'get_optimizer',
-    'OPTIMIZERS'
+    'OPTIMIZERS',
 ]
